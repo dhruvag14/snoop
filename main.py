@@ -1,5 +1,6 @@
 import argparse
 import json
+import csv
 import cv2
 import time
 from ultralytics import YOLO
@@ -24,6 +25,16 @@ class EventLogger:
     def save(self, filepath):
         with open(filepath, 'w') as f:
             json.dump(self.events, f, indent=4)
+
+        csv_filepath = filepath.replace('.json', '.csv')
+        if csv_filepath == filepath:
+            csv_filepath = filepath + '.csv'
+
+        with open(csv_filepath, 'w', newline='') as f:
+            writer = csv.DictWriter(f, fieldnames=["frame_number", "track_id", "event_type", "bounding_box", "confidence"])
+            writer.writeheader()
+            for event in self.events:
+                writer.writerow(event)
 
 class ZoneManager:
     def __init__(self, config_path):
@@ -87,9 +98,24 @@ class ZoneManager:
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 2)
         return frame
 
-def run_pipeline(video_path, config_path, output_video_path, output_log_path):
-    # Load YOLOv8 model (nano version for speed, can swap for 'yolov8m.pt' for accuracy)
-    model = YOLO('yolov8n.pt')
+def run_pipeline(video_path, config_path, output_video_path, output_log_path, use_pose=False):
+    # Load config-driven detection settings so CCTV footage can be tuned per camera.
+    with open(config_path, 'r') as f:
+        config = json.load(f)
+
+    if use_pose:
+        model_name = 'yolov8n-pose.pt'
+    else:
+        model_name = config.get('model_name', 'yolov8n.pt')
+    confidence_threshold = float(config.get('confidence_threshold', 0.35))
+    iou_threshold = float(config.get('iou_threshold', 0.5))
+    imgsz = int(config.get('imgsz', 960))
+    max_det = int(config.get('max_det', 24))
+    tracker = config.get('tracker', 'backend/detector/bytetrack_cctv.yaml')
+    if not __import__("os").path.exists(tracker) and tracker.startswith("detector/"):
+        tracker = "backend/" + tracker
+
+    model = YOLO(model_name)
     
     cap = cv2.VideoCapture(video_path)
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -105,6 +131,8 @@ def run_pipeline(video_path, config_path, output_video_path, output_log_path):
     logger = EventLogger()
     
     frame_num = 0
+    track_history = {}
+    last_frame_time = time.time()
     
     while cap.isOpened():
         ret, frame = cap.read()
@@ -114,28 +142,86 @@ def run_pipeline(video_path, config_path, output_video_path, output_log_path):
         frame_num += 1
         
         # Run YOLOv8 tracking, class 0 is 'person'
-        results = model.track(frame, persist=True, classes=[0], verbose=False)
+        results = model.track(
+            frame,
+            persist=True,
+            classes=[0],
+            verbose=False,
+            tracker=tracker,
+            conf=confidence_threshold,
+            iou=iou_threshold,
+            imgsz=imgsz,
+            max_det=max_det,
+        )
         
         frame = zone_manager.draw_zones(frame)
         
+        fps_current = 1.0 / (time.time() - last_frame_time) if frame_num > 1 else 0.0
+        last_frame_time = time.time()
+
         if results[0].boxes.id is not None:
             boxes = results[0].boxes.xyxy.cpu().numpy().astype(int)
             track_ids = results[0].boxes.id.cpu().numpy().astype(int)
-            confs = results[0].boxes.conf.cpu().numpy()
+            confs = results[0].boxes.conf.cpu().numpy() if results[0].boxes.conf is not None else None
+            keypoints = results[0].keypoints.data.cpu().numpy() if use_pose and results[0].keypoints is not None else None
             
-            for box, track_id, conf in zip(boxes, track_ids, confs):
+            for index, (box, track_id) in enumerate(zip(boxes, track_ids)):
                 x1, y1, x2, y2 = box
+                conf = float(confs[index]) if confs is not None and index < len(confs) else 1.0
+                
+                if conf < confidence_threshold:
+                    continue
+                
                 # Calculate bottom center point of bounding box for zone interaction
                 bottom_center = (int((x1 + x2) / 2), y2)
+                
+                history = track_history.setdefault(track_id, [])
+                history.append(bottom_center)
+                if len(history) > 30:
+                    history.pop(0)
                 
                 # Process logic
                 zone_manager.process_point(frame_num, track_id, bottom_center, [int(x) for x in box], conf, logger)
                 
+                # Color coded box based on loitering status
+                color = (0, 255, 0)
+                if any(t == track_id for t, z in zone_manager.logged_loiter):
+                    color = (0, 0, 255)
+                elif any(t == track_id for t in zone_manager.state):
+                    color = (0, 165, 255) # Orange for entering zone
+
+                # Trajectory trails
+                if len(history) > 1:
+                    for i in range(1, len(history)):
+                        thickness = int(np.interp(i, [0, len(history)], [1, 3]))
+                        cv2.line(frame, history[i-1], history[i], color, thickness)
+
+                # Pose estimation label
+                pose_label = ""
+                if use_pose and keypoints is not None and index < len(keypoints):
+                    kp = keypoints[index]
+                    if len(kp) >= 17:
+                        head_y = kp[0][1]
+                        ankle_y = max(kp[15][1], kp[16][1])
+                        if head_y > 0 and ankle_y > 0 and (ankle_y - head_y) < (y2 - y1) * 0.5:
+                            pose_label = " FALLEN"
+                        else:
+                            pose_label = " STANDING"
+
                 # Draw annotations
-                cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+                cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
                 cv2.circle(frame, bottom_center, 4, (255, 0, 0), -1)
-                cv2.putText(frame, f"ID: {track_id}", (x1, y1 - 10), 
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
+                cv2.putText(frame, f"ID: {track_id}{pose_label}", (x1, y1 - 10), 
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+
+        # HUD Overlay
+        persons = len(results[0].boxes.id) if results[0].boxes.id is not None else 0
+        if persons >= 5:
+            cv2.rectangle(frame, (0, 0), (frame.shape[1], 40), (0, 0, 255), -1)
+            cv2.putText(frame, "WARNING: CROWD DENSITY ALERT", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
+            
+        hud_text = f"FPS: {fps_current:.1f} | Persons: {persons} | Events: {len(logger.events)}"
+        cv2.putText(frame, hud_text, (10, frame.shape[0] - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2)
 
         out.write(frame)
         
@@ -158,7 +244,8 @@ if __name__ == "__main__":
     parser.add_argument("--config", type=str, required=True, help="Path to zone config JSON")
     parser.add_argument("--output_vid", type=str, default="output.mp4", help="Path to save annotated video")
     parser.add_argument("--output_log", type=str, default="events.json", help="Path to save event JSON")
+    parser.add_argument("--pose", action="store_true", help="Enable YOLOv8 pose estimation")
     
     args = parser.parse_args()
     
-    run_pipeline(args.input, args.config, args.output_vid, args.output_log)
+    run_pipeline(args.input, args.config, args.output_vid, args.output_log, args.pose)
