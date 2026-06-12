@@ -23,11 +23,15 @@ build/
 # Data, Models, & Media
 # =========================
 # Ignore massive datasets and raw output logs
-# data/input/
-# data/output/
-# *.mp4
-# *.avi
-# *.mkv
+data/input/
+data/output/
+*.mp4
+*.avi
+*.mkv
+*.db
+*.csv
+test_events.json
+backend/snapshots/
 
 # Ignore heavy Machine Learning model weights
 *.pt
