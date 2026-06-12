@@ -251,6 +251,24 @@ Threat score increases based on:
 * Persistent presence
 * Behavioral escalation
 
+---
+
+# CCTV Tuning
+
+The live app now reads tuning values from `backend/zones.json`, so you can adapt it per camera without changing code.
+
+Useful settings include:
+
+* `model_name` - detector weight file, for example `yolov8n.pt` or `yolov8s.pt`
+* `confidence_threshold` - detection confidence floor
+* `iou_threshold` - tracking overlap threshold
+* `imgsz` - inference size for small or distant people
+* `tracker` - ByteTrack preset path
+* `frame_queue_size` - how many captured frames can wait in the worker queue
+* `crowd_threshold` - crowd alert sensitivity
+
+The Zone Editor now preserves these tuning values when you save new zones.
+
 Example:
 
 * NORMAL → LOW RISK
