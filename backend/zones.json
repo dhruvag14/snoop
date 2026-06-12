@@ -1,0 +1,21 @@
+{
+  "zones": [],
+  "target_fps": 30,
+  "confidence_threshold": 0.35,
+  "iou_threshold": 0.5,
+  "imgsz": 480,
+  "max_det": 16,
+  "model_name": "yolov8n.pt",
+  "tracker": "detector/bytetrack_cctv.yaml",
+  "track_buffer": 45,
+  "match_thresh": 0.8,
+  "new_track_thresh": 0.4,
+  "frame_queue_size": 16,
+  "clip_pre_seconds": 3,
+  "clip_post_seconds": 3,
+  "clip_fps": 15,
+  "crowd_threshold": 5,
+  "slow_motion_ratio": 0.008,
+  "fast_motion_ratio": 0.06,
+  "track_retention_seconds": 8
+}
