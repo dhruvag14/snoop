@@ -2,3 +2,4 @@ ultralytics
 opencv-python
 shapely
 numpy
+python-multipart
